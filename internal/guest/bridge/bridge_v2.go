@@ -285,8 +285,18 @@ func (b *Bridge) signalProcessV2(r *Request) (_ RequestResponse, err error) {
 		signal = syscall.Signal(request.Options.Signal)
 	}
 
-	if err := b.hostState.SignalContainerProcess(ctx, request.ContainerID, request.ProcessID, signal); err != nil {
-		return nil, err
+	if request.ContainerID == hcsv2.UVMContainerID {
+		p, err := b.hostState.GetExternalProcess(int(request.ProcessID))
+		if err != nil {
+			return nil, err
+		}
+		if err := p.Kill(ctx, signal); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := b.hostState.SignalContainerProcess(ctx, request.ContainerID, request.ProcessID, signal); err != nil {
+			return nil, err
+		}
 	}
 
 	return &prot.MessageResponseBase{}, nil
