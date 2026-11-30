@@ -275,10 +275,12 @@ type GcsCapabilities struct {
 // GcsGuestCapabilities represents the customized guest capabilities supported
 // by this GCS.
 type GcsGuestCapabilities struct {
-	NamespaceAddRequestSupported  bool `json:",omitempty"`
-	SignalProcessSupported        bool `json:",omitempty"`
-	DumpStacksSupported           bool `json:",omitempty"`
-	DeleteContainerStateSupported bool `json:",omitempty"`
+	NamespaceAddRequestSupported bool `json:",omitempty"`
+	SignalProcessSupported       bool `json:",omitempty"`
+	// ExternalProcessSignalSupported includes SignalProcess for UVMContainerID.
+	ExternalProcessSignalSupported bool `json:",omitempty"`
+	DumpStacksSupported            bool `json:",omitempty"`
+	DeleteContainerStateSupported  bool `json:",omitempty"`
 }
 
 // otelspancontext is the W3C TraceContext propagation headers used by
