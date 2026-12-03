@@ -12,6 +12,8 @@ import (
 	"unsafe"
 )
 
+var emptyByteSlice = []byte{}
+
 // SyncPool is a generic sync.Pool for type T, providing some convenience
 // over sync.Pool directly: [SyncPool.Put] ensures that nil values are not
 // put into the pool, and [SyncPool.Get] returns a pointer to T without having
@@ -25,6 +27,16 @@ func NewSyncPool[T any]() *SyncPool[T] {
 		Pool: sync.Pool{
 			New: func() any {
 				return new(T)
+			},
+		},
+	}
+}
+
+func NewSyncPoolWithConstructor[T any](constructor func() *T) *SyncPool[T] {
+	return &SyncPool[T]{
+		Pool: sync.Pool{
+			New: func() any {
+				return constructor()
 			},
 		},
 	}
@@ -112,41 +124,20 @@ func StringToByteSlice[T ~string](s T) []byte {
 		// unsafe.StringData's return value is unspecified for the empty string,
 		// so don't build a slice on top of it. Doing so currently yields a nil
 		// slice, which callers may treat differently from an empty one.
-		return []byte{}
+		return emptyByteSlice
 	}
 	return unsafe.Slice(unsafe.StringData(string(s)), len(s))
 }
 
 // NumDigitsInt returns the number of digits in n.
 // This is useful for pre-allocating buffers for string conversion.
-func NumDigitsInt(n int) int {
-	return NumDigitsInt64(int64(n))
-}
-
-// NumDigitsInt64 returns the number of digits in n.
-// This is useful for pre-allocating buffers for string conversion.
-func NumDigitsInt64(n int64) int {
+func NumDigitsInt[T Integer](n T) int {
 	if n == 0 {
 		return 1
 	}
 
 	if n < 0 {
 		n = -n
-	}
-
-	count := 0
-	for n > 0 {
-		n /= 10
-		count++
-	}
-	return count
-}
-
-// NumDigitsUint returns the number of digits in n.
-// This is useful for pre-allocating buffers for string conversion.
-func NumDigitsUint(n uint64) int {
-	if n == 0 {
-		return 1
 	}
 
 	count := 0

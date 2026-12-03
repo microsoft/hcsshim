@@ -7,6 +7,7 @@ package rego
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/loader/filter"
 	"github.com/open-policy-agent/opa/v1/metrics"
 	"github.com/open-policy-agent/opa/v1/resolver"
+	wasmresolver "github.com/open-policy-agent/opa/v1/resolver/wasm"
 	"github.com/open-policy-agent/opa/v1/storage"
 	"github.com/open-policy-agent/opa/v1/storage/inmem"
 	"github.com/open-policy-agent/opa/v1/topdown"
@@ -79,6 +81,22 @@ func (pr PartialResult) Rego(options ...func(*Rego)) *Rego {
 	maps.Copy(r.builtinDecls, pr.builtinDecls)
 	maps.Copy(r.builtinFuncs, pr.builtinFuncs)
 	return r
+}
+
+// evalOptions copies the options that affect evaluation, as opposed to
+// compilation, to the Rego object built from a partial result. The compiler
+// carries everything that influences compilation.
+func (r *Rego) evalOptions(dst *Rego) {
+	dst.runtime = r.runtime
+	dst.resolvers = r.resolvers
+	dst.printHook = r.printHook
+	dst.strictBuiltinErrors = r.strictBuiltinErrors
+	dst.builtinErrorList = r.builtinErrorList
+	dst.stackTraces = r.stackTraces
+	dst.distributedTracingOpts = r.distributedTracingOpts
+	dst.evaluated = r.evaluated
+	dst.generateJSON = r.generateJSON
+	dst.enablePrintStatements = r.enablePrintStatements
 }
 
 // preparedQuery is a wrapper around a Rego object which has pre-processed
@@ -479,6 +497,11 @@ func (pq preparedQuery) Modules() map[string]*ast.Module {
 // once the evaluation is complete to close any transactions that might have
 // been opened.
 func (pq preparedQuery) newEvalContext(ctx context.Context, options []EvalOption) (*EvalContext, func(context.Context), error) {
+	disableInlining, err := parseStringsToRefs(pq.r.disableInlining)
+	if err != nil {
+		return nil, func(context.Context) {}, err
+	}
+
 	ectx := &EvalContext{
 		hasInput:                 false,
 		rawInput:                 nil,
@@ -491,6 +514,7 @@ func (pq preparedQuery) newEvalContext(ctx context.Context, options []EvalOption
 		queryTracers:             nil,
 		unknowns:                 pq.r.unknowns,
 		parsedUnknowns:           pq.r.parsedUnknowns,
+		disableInlining:          disableInlining,
 		nondeterministicBuiltins: pq.r.nondeterministicBuiltins,
 		compiledQuery:            compiledQuery{},
 		indexing:                 true,
@@ -515,12 +539,6 @@ func (pq preparedQuery) newEvalContext(ctx context.Context, options []EvalOption
 
 	// Default to an empty "finish" function
 	finishFunc := func(context.Context) {}
-
-	var err error
-	ectx.disableInlining, err = parseStringsToRefs(pq.r.disableInlining)
-	if err != nil {
-		return nil, finishFunc, err
-	}
 
 	if ectx.txn == nil {
 		ectx.txn, err = pq.r.store.NewTransaction(ctx)
@@ -560,6 +578,26 @@ func (pq preparedQuery) newEvalContext(ctx context.Context, options []EvalOption
 // for subsequent evaluations.
 type PreparedEvalQuery struct {
 	preparedQuery
+}
+
+// Close releases the resources held by the prepared query: the Wasm engine
+// created for the "wasm" target, and the Wasm resolvers loaded from the store.
+// The query, and any other query prepared from the same Rego object, must not
+// be evaluated afterwards.
+func (pq PreparedEvalQuery) Close() {
+	if pq.r == nil {
+		return
+	}
+	if pq.r.opa != nil {
+		pq.r.opa.Close()
+	}
+	if len(pq.r.loadedResolvers) > 0 {
+		for _, rslvr := range pq.r.loadedResolvers {
+			rslvr.Close()
+		}
+		pq.r.loadedResolvers = nil
+		pq.r.resolvers = nil
+	}
 }
 
 // Eval evaluates this PartialResult's Rego object with additional eval options
@@ -704,8 +742,10 @@ type Rego struct {
 	interQueryBuiltinValueCache cache.InterQueryValueCache
 	ndBuiltinCache              builtins.NDBCache
 	strictBuiltinErrors         bool
+	stackTraces                 bool
 	builtinErrorList            *[]topdown.Error
 	resolvers                   []refResolver
+	loadedResolvers             []*wasmresolver.Resolver
 	externalSources             []ast.ExternalRuleSource
 	schemaSet                   *ast.SchemaSet
 	target                      string // target type (wasm, rego, etc.)
@@ -767,7 +807,7 @@ func RegisterBuiltin1(decl *Function, impl Builtin1) {
 	})
 	topdown.RegisterBuiltinFunc(decl.Name, func(bctx BuiltinContext, terms []*ast.Term, iter func(*ast.Term) error) error {
 		result, err := memoize(decl, bctx, terms, func() (*ast.Term, error) { return impl(bctx, terms[0]) })
-		return finishFunction(decl.Name, bctx, result, err, iter)
+		return finishFunction(decl.Name, bctx.Location, result, err, iter)
 	})
 }
 
@@ -781,7 +821,7 @@ func RegisterBuiltin2(decl *Function, impl Builtin2) {
 	})
 	topdown.RegisterBuiltinFunc(decl.Name, func(bctx BuiltinContext, terms []*ast.Term, iter func(*ast.Term) error) error {
 		result, err := memoize(decl, bctx, terms, func() (*ast.Term, error) { return impl(bctx, terms[0], terms[1]) })
-		return finishFunction(decl.Name, bctx, result, err, iter)
+		return finishFunction(decl.Name, bctx.Location, result, err, iter)
 	})
 }
 
@@ -795,7 +835,7 @@ func RegisterBuiltin3(decl *Function, impl Builtin3) {
 	})
 	topdown.RegisterBuiltinFunc(decl.Name, func(bctx BuiltinContext, terms []*ast.Term, iter func(*ast.Term) error) error {
 		result, err := memoize(decl, bctx, terms, func() (*ast.Term, error) { return impl(bctx, terms[0], terms[1], terms[2]) })
-		return finishFunction(decl.Name, bctx, result, err, iter)
+		return finishFunction(decl.Name, bctx.Location, result, err, iter)
 	})
 }
 
@@ -809,7 +849,7 @@ func RegisterBuiltin4(decl *Function, impl Builtin4) {
 	})
 	topdown.RegisterBuiltinFunc(decl.Name, func(bctx BuiltinContext, terms []*ast.Term, iter func(*ast.Term) error) error {
 		result, err := memoize(decl, bctx, terms, func() (*ast.Term, error) { return impl(bctx, terms[0], terms[1], terms[2], terms[3]) })
-		return finishFunction(decl.Name, bctx, result, err, iter)
+		return finishFunction(decl.Name, bctx.Location, result, err, iter)
 	})
 }
 
@@ -823,7 +863,7 @@ func RegisterBuiltinDyn(decl *Function, impl BuiltinDyn) {
 	})
 	topdown.RegisterBuiltinFunc(decl.Name, func(bctx BuiltinContext, terms []*ast.Term, iter func(*ast.Term) error) error {
 		result, err := memoize(decl, bctx, terms, func() (*ast.Term, error) { return impl(bctx, terms) })
-		return finishFunction(decl.Name, bctx, result, err, iter)
+		return finishFunction(decl.Name, bctx.Location, result, err, iter)
 	})
 }
 
@@ -831,7 +871,7 @@ func RegisterBuiltinDyn(decl *Function, impl BuiltinDyn) {
 func Function1(decl *Function, f Builtin1) func(*Rego) {
 	return newFunction(decl, func(bctx BuiltinContext, terms []*ast.Term, iter func(*ast.Term) error) error {
 		result, err := memoize(decl, bctx, terms, func() (*ast.Term, error) { return f(bctx, terms[0]) })
-		return finishFunction(decl.Name, bctx, result, err, iter)
+		return finishFunction(decl.Name, bctx.Location, result, err, iter)
 	})
 }
 
@@ -839,7 +879,7 @@ func Function1(decl *Function, f Builtin1) func(*Rego) {
 func Function2(decl *Function, f Builtin2) func(*Rego) {
 	return newFunction(decl, func(bctx BuiltinContext, terms []*ast.Term, iter func(*ast.Term) error) error {
 		result, err := memoize(decl, bctx, terms, func() (*ast.Term, error) { return f(bctx, terms[0], terms[1]) })
-		return finishFunction(decl.Name, bctx, result, err, iter)
+		return finishFunction(decl.Name, bctx.Location, result, err, iter)
 	})
 }
 
@@ -847,7 +887,7 @@ func Function2(decl *Function, f Builtin2) func(*Rego) {
 func Function3(decl *Function, f Builtin3) func(*Rego) {
 	return newFunction(decl, func(bctx BuiltinContext, terms []*ast.Term, iter func(*ast.Term) error) error {
 		result, err := memoize(decl, bctx, terms, func() (*ast.Term, error) { return f(bctx, terms[0], terms[1], terms[2]) })
-		return finishFunction(decl.Name, bctx, result, err, iter)
+		return finishFunction(decl.Name, bctx.Location, result, err, iter)
 	})
 }
 
@@ -855,7 +895,7 @@ func Function3(decl *Function, f Builtin3) func(*Rego) {
 func Function4(decl *Function, f Builtin4) func(*Rego) {
 	return newFunction(decl, func(bctx BuiltinContext, terms []*ast.Term, iter func(*ast.Term) error) error {
 		result, err := memoize(decl, bctx, terms, func() (*ast.Term, error) { return f(bctx, terms[0], terms[1], terms[2], terms[3]) })
-		return finishFunction(decl.Name, bctx, result, err, iter)
+		return finishFunction(decl.Name, bctx.Location, result, err, iter)
 	})
 }
 
@@ -863,7 +903,7 @@ func Function4(decl *Function, f Builtin4) func(*Rego) {
 func FunctionDyn(decl *Function, f BuiltinDyn) func(*Rego) {
 	return newFunction(decl, func(bctx BuiltinContext, terms []*ast.Term, iter func(*ast.Term) error) error {
 		result, err := memoize(decl, bctx, terms, func() (*ast.Term, error) { return f(bctx, terms) })
-		return finishFunction(decl.Name, bctx, result, err, iter)
+		return finishFunction(decl.Name, bctx.Location, result, err, iter)
 	})
 }
 
@@ -1308,6 +1348,16 @@ func StrictBuiltinErrors(yes bool) func(r *Rego) {
 	}
 }
 
+// StackTraces tells the evaluator to record the stack of queries being evaluated
+// when an error occurred on the returned *topdown.Error. The stack is exposed as
+// topdown.Error.StackTrace and left out of the error message, so callers render
+// it themselves. Off by default; see [topdown.Query.WithStackTraces] for why.
+func StackTraces(yes bool) func(r *Rego) {
+	return func(r *Rego) {
+		r.stackTraces = yes
+	}
+}
+
 // BuiltinErrorList supplies an error slice to store built-in function errors.
 func BuiltinErrorList(list *[]topdown.Error) func(r *Rego) {
 	return func(r *Rego) {
@@ -1539,15 +1589,14 @@ func (r *Rego) Eval(ctx context.Context) (ResultSet, error) {
 		evalArgs = append(evalArgs, EvalNDBuiltinCache(r.ndBuiltinCache))
 	}
 
-	for _, qt := range r.queryTracers {
-		evalArgs = append(evalArgs, EvalQueryTracer(qt))
-	}
+	evalArgs = util.MapAppend(evalArgs, r.queryTracers, EvalQueryTracer)
 
 	for i := range r.resolvers {
 		evalArgs = append(evalArgs, EvalResolver(r.resolvers[i].ref, r.resolvers[i].r))
 	}
 
 	rs, err := pq.Eval(ctx, evalArgs...)
+	pq.Close()
 	txnErr := txnClose(ctx, err) // Always call closer
 	if err == nil {
 		err = txnErr
@@ -1608,17 +1657,17 @@ func (r *Rego) Partial(ctx context.Context) (*PartialQueries, error) {
 		EvalTransaction(r.txn),
 		EvalMetrics(r.metrics),
 		EvalInstrument(r.instrument),
+		EvalTime(r.time),
 		EvalInterQueryBuiltinCache(r.interQueryBuiltinCache),
 		EvalInterQueryBuiltinValueCache(r.interQueryBuiltinValueCache),
+		EvalSeed(r.seed),
 	}
 
 	if r.ndBuiltinCache != nil {
 		evalArgs = append(evalArgs, EvalNDBuiltinCache(r.ndBuiltinCache))
 	}
 
-	for _, t := range r.queryTracers {
-		evalArgs = append(evalArgs, EvalQueryTracer(t))
-	}
+	evalArgs = util.MapAppend(evalArgs, r.queryTracers, EvalQueryTracer)
 
 	for i := range r.resolvers {
 		evalArgs = append(evalArgs, EvalResolver(r.resolvers[i].ref, r.resolvers[i].r))
@@ -1823,7 +1872,7 @@ func (r *Rego) PrepareForEval(ctx context.Context, opts ...PrepareOption) (Prepa
 		}
 
 		// Prepare the new query using the result of partial evaluation
-		pq, err := pr.Rego(Transaction(r.txn)).PrepareForEval(ctx)
+		pq, err := pr.Rego(Transaction(r.txn), r.evalOptions).PrepareForEval(ctx)
 		txnErr := txnClose(ctx, err)
 		if err != nil {
 			return pq, err
@@ -1982,7 +2031,7 @@ func (r *Rego) prepare(ctx context.Context, qType queryType, extras []extraStage
 	var queryImports []*ast.Import
 	for _, imp := range imports {
 		path := imp.Path.Value.(ast.Ref)
-		if path.HasPrefix([]*ast.Term{ast.FutureRootDocument}) || path.HasPrefix([]*ast.Term{ast.RegoRootDocument}) {
+		if path.HasPrefix(ast.FutureKeywordsRef[:1]) || path.HasPrefix(ast.RegoV1CompatibleRef[:1]) {
 			queryImports = append(queryImports, imp)
 		}
 	}
@@ -2028,7 +2077,7 @@ func (r *Rego) parseModules(ctx context.Context, txn storage.Transaction, m metr
 			return err
 		}
 
-		parsed, err := ast.ParseModuleWithOpts(id, string(bs), popts)
+		parsed, err := ast.ParseModuleWithOpts(id, util.ByteSliceToString(bs), popts)
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -2137,7 +2186,7 @@ func (*Rego) parseRawInput(rawInput *any, m metrics.Metrics) (ast.Value, error) 
 
 	// roundtrip through json: this turns slices (e.g. []string, []bool) into
 	// []any, the only array type ast.InterfaceToValue can work with
-	if err := util.RoundTrip(rawPtr); err != nil {
+	if err := util.RoundTripFast(rawPtr); err != nil {
 		return nil, err
 	}
 
@@ -2157,24 +2206,11 @@ func (r *Rego) parseQuery(queryImports []*ast.Import, m metrics.Metrics) (ast.Bo
 		return nil, err
 	}
 	popts.RegoVersion = r.regoVersion
-	popts, err = parserOptionsFromRegoVersionImport(queryImports, popts)
-	if err != nil {
-		return nil, err
-	}
+	popts = future.ParserOptionsWithRegoVersionImports(queryImports, popts)
 	popts.SkipRules = true
 	popts.Capabilities = r.capabilities
 
 	return ast.ParseBodyWithOpts(r.query, popts)
-}
-
-func parserOptionsFromRegoVersionImport(imports []*ast.Import, popts ast.ParserOptions) (ast.ParserOptions, error) {
-	for _, imp := range imports {
-		if ast.RegoV1CompatibleRef.Compare(imp.Path.Value) == 0 {
-			popts.RegoVersion = ast.RegoV1
-			return popts, nil
-		}
-	}
-	return popts, nil
 }
 
 func (r *Rego) compileModules(ctx context.Context, txn storage.Transaction, m metrics.Metrics) error {
@@ -2223,6 +2259,7 @@ func (r *Rego) compileModules(ctx context.Context, txn storage.Transaction, m me
 			return err
 		}
 
+		r.loadedResolvers = resolvers
 		for _, rslvr := range resolvers {
 			for _, ep := range rslvr.Entrypoints() {
 				r.resolvers = append(r.resolvers, refResolver{ep, rslvr})
@@ -2336,6 +2373,7 @@ func (r *Rego) eval(ctx context.Context, ectx *EvalContext) (ResultSet, error) {
 		WithInterQueryBuiltinCache(ectx.interQueryBuiltinCache).
 		WithInterQueryBuiltinValueCache(ectx.interQueryBuiltinValueCache).
 		WithStrictBuiltinErrors(r.strictBuiltinErrors).
+		WithStackTraces(r.stackTraces).
 		WithBuiltinErrorList(ectx.builtinErrorList).
 		WithSeed(ectx.seed).
 		WithPrintHook(ectx.printHook).
@@ -2343,13 +2381,8 @@ func (r *Rego) eval(ctx context.Context, ectx *EvalContext) (ResultSet, error) {
 		WithVirtualCache(ectx.virtualCache).
 		WithBaseCache(ectx.baseCache).
 		WithRequestMetadata(ectx.requestMetadata).
-		WithResponseMetadata(ectx.responseMetadata)
-
-	if ectx.evaluated != nil {
-		q = q.WithEvaluatedRuleTracker(ectx.evaluated)
-	} else {
-		q = q.WithEvaluatedRuleTracker(r.evaluated)
-	}
+		WithResponseMetadata(ectx.responseMetadata).
+		WithEvaluatedRuleTracker(cmp.Or(ectx.evaluated, r.evaluated))
 
 	if !ectx.time.IsZero() {
 		q = q.WithTime(ectx.time)
@@ -2448,26 +2481,27 @@ func (r *Rego) valueToQueryResult(res ast.Value, ectx *EvalContext) (ResultSet, 
 		return nil, nil
 	}
 
-	var rs ResultSet
-	err := resultSet.Iter(func(term *ast.Term) error {
+	rs := make(ResultSet, 0, resultSet.Len())
+
+	for _, term := range resultSet.Slice() {
 		obj, ok := term.Value.(ast.Object)
 		if !ok {
-			return errors.New("illegal result type")
+			return rs, errors.New("illegal result type")
 		}
+
 		qr := topdown.QueryResult{}
 		obj.Foreach(func(k, v *ast.Term) {
-			kvt := ast.VarTerm(string(k.Value.(ast.String)))
-			qr[kvt.Value.(ast.Var)] = v
+			kvt := ast.Var(string(k.Value.(ast.String)))
+			qr[kvt] = v
 		})
 		result, err := r.generateResult(qr, ectx)
 		if err != nil {
-			return err
+			return rs, err
 		}
 		rs = append(rs, result)
-		return nil
-	})
+	}
 
-	return rs, err
+	return rs, nil
 }
 
 func (r *Rego) generateResult(qr topdown.QueryResult, ectx *EvalContext) (Result, error) {
@@ -2647,10 +2681,12 @@ func (r *Rego) partial(ctx context.Context, ectx *EvalContext) (*PartialQueries,
 		WithInterQueryBuiltinCache(ectx.interQueryBuiltinCache).
 		WithInterQueryBuiltinValueCache(ectx.interQueryBuiltinValueCache).
 		WithStrictBuiltinErrors(ectx.strictBuiltinErrors).
+		WithStackTraces(r.stackTraces).
 		WithSeed(ectx.seed).
 		WithPrintHook(ectx.printHook).
 		WithRequestMetadata(ectx.requestMetadata).
-		WithResponseMetadata(ectx.responseMetadata)
+		WithResponseMetadata(ectx.responseMetadata).
+		WithEvaluatedRuleTracker(cmp.Or(ectx.evaluated, r.evaluated))
 
 	if !ectx.time.IsZero() {
 		q = q.WithTime(ectx.time)
@@ -2726,15 +2762,15 @@ func (r *Rego) partial(ctx context.Context, ectx *EvalContext) (*PartialQueries,
 			}
 
 			if applyCompatRegoVersion {
-				support[i].SetRegoVersion(ast.RegoV0CompatV1)
+				support[i].SetRegoVersionSpan(ast.RegoVersionSpanOf(ast.RegoV0CompatV1))
 			} else {
-				support[i].SetRegoVersion(r.regoVersion)
+				support[i].SetRegoVersionSpan(ast.RegoVersionSpanOf(r.regoVersion))
 			}
 		}
 	} else {
 		// If the target rego-version is not v0, then we apply the target rego-version to the support modules.
 		for i := range support {
-			support[i].SetRegoVersion(r.regoVersion)
+			support[i].SetRegoVersionSpan(ast.RegoVersionSpanOf(r.regoVersion))
 		}
 	}
 
@@ -2841,11 +2877,11 @@ func (r *Rego) generateTermVar() *ast.Term {
 	return ast.VarTerm(fmt.Sprintf("%sterm%v", prefix, r.termVarID))
 }
 
-func (r Rego) hasQuery() bool {
+func (r *Rego) hasQuery() bool {
 	return len(r.query) != 0 || len(r.parsedQuery) != 0
 }
 
-func (r Rego) hasWasmModule() bool {
+func (r *Rego) hasWasmModule() bool {
 	for _, b := range r.bundles {
 		if len(b.WasmModules) > 0 {
 			return true
@@ -2979,11 +3015,9 @@ func iteration(x any) bool {
 			}
 		case ast.Ref:
 			if !stopped {
-				if bi := ast.BuiltinMap[x.String()]; bi != nil {
-					if bi.Relation {
-						stopped = true
-						return stopped
-					}
+				if bi := ast.BuiltinMap[x.String()]; bi != nil && bi.Relation {
+					stopped = true
+					return stopped
 				}
 				for i := 1; i < len(x); i++ {
 					if _, ok := x[i].Value.(ast.Var); ok {
@@ -3006,23 +3040,13 @@ func parseStringsToRefs(s []string) ([]ast.Ref, error) {
 	if len(s) == 0 {
 		return nil, nil
 	}
-
-	refs := make([]ast.Ref, len(s))
-	for i := range refs {
-		var err error
-		refs[i], err = ast.ParseRef(s[i])
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	return refs, nil
+	return util.TryMap(s, ast.ParseRef)
 }
 
 // helper function to finish a built-in function call. If an error occurred,
 // wrap the error and return it. Otherwise, invoke the iterator if the result
 // was defined.
-func finishFunction(name string, bctx topdown.BuiltinContext, result *ast.Term, err error, iter func(*ast.Term) error) error {
+func finishFunction(name string, loc *ast.Location, result *ast.Term, err error, iter func(*ast.Term) error) error {
 	if err != nil {
 		sb := strings.Builder{}
 		if e, ok := errors.AsType[*HaltError](err); ok {
@@ -3033,7 +3057,7 @@ func finishFunction(name string, bctx topdown.BuiltinContext, result *ast.Term, 
 			tdErr := &topdown.Error{
 				Code:     topdown.BuiltinErr,
 				Message:  sb.String(),
-				Location: bctx.Location,
+				Location: loc,
 			}
 			return topdown.Halt{Err: tdErr.Wrap(e)}
 		}
@@ -3044,7 +3068,7 @@ func finishFunction(name string, bctx topdown.BuiltinContext, result *ast.Term, 
 		tdErr := &topdown.Error{
 			Code:     topdown.BuiltinErr,
 			Message:  sb.String(),
-			Location: bctx.Location,
+			Location: loc,
 		}
 		return tdErr.Wrap(err)
 	}
@@ -3070,11 +3094,10 @@ func newFunction(decl *Function, f topdown.BuiltinFunc) func(*Rego) {
 }
 
 func generateJSON(term *ast.Term, ectx *EvalContext) (any, error) {
-	return ast.JSONWithOpt(term.Value,
-		ast.JSONOpt{
-			SortSets: ectx.sortSets,
-			CopyMaps: ectx.copyMaps,
-		})
+	return ast.JSONWithOpt(term.Value, ast.JSONOpt{
+		SortSets: ectx.sortSets,
+		CopyMaps: ectx.copyMaps,
+	})
 }
 
 func (r *Rego) planQuery(queries []ast.Body, evalQueryType queryType) (*ir.Policy, error) {

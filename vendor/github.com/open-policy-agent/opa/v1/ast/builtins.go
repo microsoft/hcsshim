@@ -2,6 +2,7 @@
 // Use of this source code is governed by an Apache2
 // license that can be found in the LICENSE file.
 
+//nolint:revive
 package ast
 
 import (
@@ -12,7 +13,7 @@ import (
 
 // Builtins is the registry of built-in functions supported by OPA.
 // Call RegisterBuiltin to add a new built-in.
-var Builtins []*Builtin
+var Builtins = make([]*Builtin, 0, len(DefaultBuiltins))
 
 // RegisterBuiltin adds a new built-in function to the registry.
 // NOTE: The underlying map storing built-ins is **not** thread-safe,
@@ -196,6 +197,7 @@ var DefaultBuiltins = [...]*Builtin{
 	JSONFilter,
 	JSONRemove,
 	JSONPatch,
+	JSONPointerEscape,
 
 	// Tokens
 	JWTDecode,
@@ -328,7 +330,7 @@ var DefaultBuiltins = [...]*Builtin{
 
 // BuiltinMap provides a convenient mapping of built-in names to
 // built-in definitions.
-var BuiltinMap map[string]*Builtin
+var BuiltinMap = make(map[string]*Builtin, len(DefaultBuiltins))
 
 // Deprecated: Builtins can now be directly annotated with the
 // Nondeterministic property, and when set to true, will be ignored
@@ -1714,6 +1716,21 @@ var JSONPatch = &Builtin{
 			)).Description("the JSON patches to apply"),
 		),
 		types.Named("output", types.A).Description("result obtained after consecutively applying all patch operations in `patches`"),
+	),
+	Categories:  objectCat,
+	CanSkipBctx: true,
+}
+
+var JSONPointerEscape = &Builtin{
+	Name: "json.pointer_escape",
+	Description: "Escapes a string so it can be used as one reference token of a JSON Pointer, as defined in RFC6901. " +
+		"The characters `~` and `/` are replaced with `~0` and `~1`. " +
+		"For example: `json.pointer_escape(\"a/b~c\")` results in `\"a~1b~0c\"`.",
+	Decl: types.NewFunction(
+		types.Args(
+			types.Named("token", types.S).Description("the string to escape"),
+		),
+		types.Named("output", types.S).Description("`token` with `~` and `/` escaped"),
 	),
 	Categories:  objectCat,
 	CanSkipBctx: true,
@@ -3126,6 +3143,8 @@ var JSONSchemaVerify = &Builtin{
 			Description("`output` is of the form `[valid, error]`. If the schema is valid, then `valid` is `true`, and `error` is `null`. Otherwise, `valid` is `false` and `error` is a string describing the error."),
 	),
 	Categories: objectCat,
+	// `$ref`s are dereferenced at evaluation time, so the result depends on what those URLs serve.
+	Nondeterministic: true,
 	// Needs the BuiltinContext to read the allow_net capability, which
 	// restricts the hosts that remote `$ref`s may be fetched from.
 	CanSkipBctx: false,
@@ -3159,8 +3178,10 @@ var JSONMatchSchema = &Builtin{
 		}, nil)).
 			Description("`output` is of the form `[match, errors]`. If the document is valid given the schema, then `match` is `true`, and `errors` is an empty array. Otherwise, `match` is `false` and `errors` is an array of objects describing the error(s)."),
 	),
-	Categories:  objectCat,
-	CanSkipBctx: false,
+	Categories: objectCat,
+	// `$ref`s are dereferenced at evaluation time, so the result depends on what those URLs serve.
+	Nondeterministic: true,
+	CanSkipBctx:      false,
 }
 
 /**
@@ -3720,8 +3741,7 @@ func (b *Builtin) NeedsBuiltInContext() bool {
 }
 
 func init() {
-	BuiltinMap = map[string]*Builtin{}
-	for _, b := range &DefaultBuiltins {
+	for _, b := range &DefaultBuiltins { // & to avoid copying
 		RegisterBuiltin(b)
 	}
 }
