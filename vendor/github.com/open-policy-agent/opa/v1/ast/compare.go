@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
-	"strings"
 
 	"github.com/open-policy-agent/opa/v1/util"
 )
@@ -107,10 +106,9 @@ func Compare(a, b any) int {
 	case Var:
 		return VarCompare(a, b.(Var))
 	case Ref:
-		return termSliceCompare(a, b.(Ref))
+		return slices.CompareFunc(a, b.(Ref), TermValueCompare)
 	case *Array:
-		b := b.(*Array)
-		return termSliceCompare(a.elems, b.elems)
+		return slices.CompareFunc(a.elems, b.(*Array).elems, TermValueCompare)
 	case *lazyObj:
 		return Compare(a.force(), b)
 	case *object:
@@ -130,7 +128,7 @@ func Compare(a, b any) int {
 		b := b.(*SetComprehension)
 		return a.Compare(b)
 	case Call:
-		return termSliceCompare(a, b.(Call))
+		return slices.CompareFunc(a, b.(Call), TermValueCompare)
 	case *Expr:
 		return a.Compare(b.(*Expr))
 	case *SomeDecl:
@@ -150,7 +148,7 @@ func Compare(a, b any) int {
 	case *Rule:
 		return a.Compare(b.(*Rule))
 	case Args:
-		return termSliceCompare(a, b.(Args))
+		return slices.CompareFunc(a, b.(Args), TermValueCompare)
 	case *Import:
 		return a.Compare(b.(*Import))
 	case *Package:
@@ -247,52 +245,6 @@ func sortOrder(x any) int {
 	panic(fmt.Sprintf("illegal value: %T", x))
 }
 
-func rulesCompare(a, b []*Rule) int {
-	minLen := min(len(b), len(a))
-	for i := range minLen {
-		if cmp := a[i].Compare(b[i]); cmp != 0 {
-			return cmp
-		}
-	}
-	if len(a) < len(b) {
-		return -1
-	}
-	if len(b) < len(a) {
-		return 1
-	}
-	return 0
-}
-
-func termSliceCompare(a, b []*Term) int {
-	minLen := min(len(b), len(a))
-	for i := range minLen {
-		if cmp := a[i].Value.Compare(b[i].Value); cmp != 0 {
-			return cmp
-		}
-	}
-	if len(a) < len(b) {
-		return -1
-	} else if len(b) < len(a) {
-		return 1
-	}
-	return 0
-}
-
-func withSliceCompare(a, b []*With) int {
-	minLen := min(len(b), len(a))
-	for i := range minLen {
-		if cmp := a[i].Compare(b[i]); cmp != 0 {
-			return cmp
-		}
-	}
-	if len(a) < len(b) {
-		return -1
-	} else if len(b) < len(a) {
-		return 1
-	}
-	return 0
-}
-
 func VarCompare(a, b Var) int {
 	if a == b {
 		return 0
@@ -304,32 +256,45 @@ func VarCompare(a, b Var) int {
 }
 
 func TermValueCompare(a, b *Term) int {
+	if a == b {
+		return 0
+	}
 	return a.Value.Compare(b.Value)
 }
 
 func ValueEqual(a, b Value) bool {
-	switch v := a.(type) {
-	case Null, Boolean, String, Var:
-		return v == b
+	switch av := a.(type) {
+	case Null:
+		_, ok := b.(Null)
+		return ok
+	case Boolean:
+		bv, ok := b.(Boolean)
+		return ok && av == bv
+	case String:
+		bv, ok := b.(String)
+		return ok && av == bv
+	case Var:
+		bv, ok := b.(Var)
+		return ok && av == bv
 	case Number:
-		return v.Equal(b)
+		return av.Equal(b)
 	case Ref:
-		return v.Equal(b)
+		return av.Equal(b)
 	case *Array:
-		return v.Equal(b)
+		return av.Equal(b)
 	case *object:
-		return v.Equal(b)
+		return av.Equal(b)
 	case *Not:
-		return v.Equal(b)
+		return av.Equal(b)
 	case *TemplateString:
-		return v.Equal(b)
+		return av.Equal(b)
 	}
 
 	return a.Compare(b) == 0
 }
 
 func RefCompare(a, b Ref) int {
-	return termSliceCompare(a, b)
+	return slices.CompareFunc(a, b, TermValueCompare)
 }
 
 func RefEqual(a, b Ref) bool {
@@ -343,7 +308,7 @@ func NumberCompare(x, y Number) int {
 	}
 
 	var xi, yi int64
-	var xiOK, yiOK, xfOK, yfOK bool
+	var xiOK, yiOK bool
 
 	if xi, xiOK = util.Atoi64(xs); xiOK {
 		if yi, yiOK = util.Atoi64(ys); yiOK {
@@ -351,37 +316,9 @@ func NumberCompare(x, y Number) int {
 		}
 	}
 
-	var xf, yf float64
-	var xIsF, yIsF bool
-
-	// Treat "1" and "1.0", "1.00", etc as "1" for the purpose of deciding
-	// whether each side is a non-integral value.
-	//
-	// The trimmed forms must not be assigned back over xs and ys. TrimRight
-	// takes a cutset rather than a suffix, so ".0" strips every trailing '.'
-	// and '0' character: "0.0" trims to the empty string and "-0.0" to "-".
-	// Those are then handed to big.Float.SetString below, which fails, and the
-	// failure path is a panic.
-	if strings.IndexByte(xs, '.') != -1 {
-		if tx := strings.TrimRight(xs, ".0"); tx != xs {
-			// Still a float after trimming?
-			xIsF = strings.IndexByte(tx, '.') != -1
-		}
-	}
-	if strings.IndexByte(ys, '.') != -1 {
-		if ty := strings.TrimRight(ys, ".0"); ty != ys {
-			yIsF = strings.IndexByte(ty, '.') != -1
-		}
-	}
-
-	if xIsF && yIsF {
-		if xf, xfOK = x.Float64(); xfOK {
-			if yf, yfOK = y.Float64(); yfOK {
-				if xf == yf {
-					return 0
-				}
-				// could still be "equal" depending on precision, so we continue?
-			}
+	if xd, ok := parseDecimal(xs); ok {
+		if yd, ok := parseDecimal(ys); ok {
+			return xd.compare(yd)
 		}
 	}
 
