@@ -23,7 +23,8 @@ Environment rules support these strategies:
   Unicode whitespace/separators, and control characters.
 - `re2_path`: the same restrictions as `re2_constrained`, except that `/` is
   allowed on Linux, and `\` and `:` are allowed on Windows. Splitting the path
-  on the OS-specific separator must not produce a component equal to `..`.
+  on the OS-specific separator, after removing any Windows drive prefix, must
+  not produce a component equal to `..`.
   Components such as `...` and `file..txt` are allowed.
 
 The regex in a whole-environment rule (`pattern` and `strategy`) still matches

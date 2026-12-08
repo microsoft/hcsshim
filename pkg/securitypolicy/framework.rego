@@ -345,8 +345,11 @@ path_components(path) := split(path, "/") if {
     is_linux
 }
 
-path_components(path) := split(path, "\\") if {
+path_components(path) := components if {
     is_windows
+    # Expose the parent component in drive-relative paths such as C:..\file.
+    without_drive := regex.replace(path, "^[a-zA-Z]:", "")
+    components := split(without_drive, "\\")
 }
 
 path_ok(path) if {
