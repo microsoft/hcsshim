@@ -31,8 +31,10 @@ var ErrInvalidOpenDoorPolicy = errors.New("Invalid policy for open-door enforcer
 type EnvVarRule string
 
 const (
-	EnvVarRuleString EnvVarRule = "string"
-	EnvVarRuleRegex  EnvVarRule = "re2"
+	EnvVarRuleString           EnvVarRule = "string"
+	EnvVarRuleRegex            EnvVarRule = "re2"
+	EnvVarRuleRegexConstrained EnvVarRule = "re2_constrained"
+	EnvVarRuleRegexPath        EnvVarRule = "re2_path"
 )
 
 type IDNameStrategy string
@@ -489,7 +491,7 @@ func CreateWindowsContainerPolicy(
 func validateEnvRules(rules []EnvRuleConfig) error {
 	for _, rule := range rules {
 		switch rule.Strategy {
-		case EnvVarRuleRegex:
+		case EnvVarRuleRegex, EnvVarRuleRegexConstrained, EnvVarRuleRegexPath:
 			if _, err := regexp.Compile(rule.Rule); err != nil {
 				return err
 			}

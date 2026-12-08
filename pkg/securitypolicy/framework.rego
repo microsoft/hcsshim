@@ -294,14 +294,14 @@ exec_process_signal_matches(container) if {
 # An env rule can be of two forms:
 # {
 #   "pattern": "name=value",
-#   "strategy": "string" | "re2"
+#   "strategy": "string" | "re2" | "re2_constrained" | "re2_path"
 # }
 # or
 # {
 #   "name": "name_pattern",
-#   "name_strategy": "string" | "re2",
+#   "name_strategy": "string" | "re2" | "re2_constrained" | "re2_path",
 #   "value": "value_pattern",
-#   "value_strategy": "string" | "re2"
+#   "value_strategy": "string" | "re2" | "re2_constrained" | "re2_path"
 # }
 
 # env_pattern_ok(pattern, strategy, value) tests whether the given string
@@ -315,6 +315,48 @@ env_pattern_ok(pattern, "re2", value) if {
     regex.match(anchor_pattern(pattern), value)
 }
 
+constrained_string_ok(value, allowed_characters) if {
+    not regex.match(`[\p{Z}\p{Cc}]`, value)
+    banned_characters := {"\"", "'", "$", ";", ":", "*", "`", "&", "\\", "/", "<", ">", "|"}
+    every character in banned_characters - allowed_characters {
+        not contains(value, character)
+    }
+}
+
+env_pattern_ok(pattern, "re2_constrained", value) if {
+    regex.match(anchor_pattern(pattern), value)
+    constrained_string_ok(value, set())
+}
+
+env_pattern_ok(pattern, "re2_path", value) if {
+    regex.match(anchor_pattern(pattern), value)
+    path_ok(value)
+}
+
+path_allowed_characters := {"/"} if {
+    is_linux
+}
+
+path_allowed_characters := {"\\", ":"} if {
+    is_windows
+}
+
+path_components(path) := split(path, "/") if {
+    is_linux
+}
+
+path_components(path) := split(path, "\\") if {
+    is_windows
+}
+
+path_ok(path) if {
+    constrained_string_ok(path, path_allowed_characters)
+    components := path_components(path)
+    every component in components {
+        component != ".."
+    }
+}
+
 # env_rule_ok accepts both forms of env rules described above, and matches it
 # against the given env string (of form name=value).
 
@@ -323,7 +365,24 @@ env_rule_ok(rule, env) if {
     strategy := object.get(rule, "strategy", null)
     pattern != null
     strategy != null
+    strategy != "re2_path"
     env_pattern_ok(pattern, strategy, env)
+}
+
+env_rule_ok(rule, env) if {
+    rule.strategy == "re2_path"
+    env_pattern_ok(rule.pattern, "re2", env)
+    constrained_string_ok(env, path_allowed_characters)
+
+    # path_ok checks that there are no .. components, but this check
+    # breaks down if the string being checked is the whole NAME=value
+    # environment variable, because NAME=../path still results in a
+    # environment variable with a value being a ..-containing path.
+    # Therefore we do the check again but just on the value.
+    eq_idx := indexof(env, "=")
+    eq_idx >= 0
+    env_value := substring(env, eq_idx + 1, -1)
+    path_ok(env_value)
 }
 
 env_rule_ok(rule, env) if {

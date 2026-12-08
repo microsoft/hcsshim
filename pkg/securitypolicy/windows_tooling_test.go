@@ -36,12 +36,16 @@ func TestCreateWindowsContainerPolicy(t *testing.T) {
 }
 
 func TestCreateWindowsContainerPolicyRejectsInvalidEnvRegex(t *testing.T) {
-	_, err := CreateWindowsContainerPolicy(nil, nil, nil, []EnvRuleConfig{{
-		Strategy: EnvVarRuleRegex,
-		Rule:     "[",
-	}}, "", nil, nil, false, "")
-	if err == nil {
-		t.Fatal("expected invalid environment regex to fail")
+	for _, strategy := range []EnvVarRule{EnvVarRuleRegex, EnvVarRuleRegexConstrained, EnvVarRuleRegexPath} {
+		t.Run(string(strategy), func(t *testing.T) {
+			_, err := CreateWindowsContainerPolicy(nil, nil, nil, []EnvRuleConfig{{
+				Strategy: strategy,
+				Rule:     "[",
+			}}, "", nil, nil, false, "")
+			if err == nil {
+				t.Fatal("expected invalid environment regex to fail")
+			}
+		})
 	}
 }
 

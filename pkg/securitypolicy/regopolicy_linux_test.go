@@ -1162,6 +1162,15 @@ func Test_Rego_EnforceCommandPolicy_NoMatches(t *testing.T) {
 	}
 }
 
+func Test_Rego_EnforceEnvironmentVariablePolicy_ConstrainedStrategies(t *testing.T) {
+	// Exercise both policy OS types without requiring a Windows test runner.
+	for _, osType := range []string{"linux", "windows"} {
+		t.Run(osType, func(t *testing.T) {
+			testRegoConstrainedEnvRules(t, osType)
+		})
+	}
+}
+
 func Test_Rego_EnforceEnvironmentVariablePolicy_Re2Match(t *testing.T) {
 	testFunc := func(gc *generatedConstraints) bool {
 		container := selectContainerFromContainerList(gc.containers, testRand)
