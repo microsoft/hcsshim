@@ -46,6 +46,10 @@ func Test_Rego_EnforceCommandPolicy_NoMatches_Windows(t *testing.T) {
 	}
 }
 
+func Test_Rego_EnforceEnvironmentVariablePolicy_ConstrainedStrategies_Windows(t *testing.T) {
+	testRegoConstrainedEnvRules(t, testOSType)
+}
+
 func Test_Rego_EnforceEnvironmentVariablePolicy_Re2Match_Windows(t *testing.T) {
 	testFunc := func(gc *generatedWindowsConstraints) bool {
 		container := selectWindowsContainerFromContainerList(gc.containers, testRand)
