@@ -6,6 +6,7 @@ package hcsv2
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"sync"
 	"syscall"
@@ -270,8 +271,8 @@ type externalProcess struct {
 var _ Process = &externalProcess{}
 
 func (ep *externalProcess) Kill(_ context.Context, signal syscall.Signal) error {
-	if err := syscall.Kill(ep.cmd.Process.Pid, signal); err != nil {
-		if errors.Is(err, syscall.ESRCH) {
+	if err := ep.cmd.Process.Signal(signal); err != nil {
+		if errors.Is(err, syscall.ESRCH) || errors.Is(err, os.ErrProcessDone) {
 			return gcserr.NewHresultError(gcserr.HrErrNotFound)
 		}
 		return err
