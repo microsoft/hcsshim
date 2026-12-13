@@ -124,6 +124,12 @@ func copyObject(data map[string]interface{}) (map[string]interface{}, error) {
 		return nil, err
 	}
 
+	// A nil map marshals to JSON null, which unmarshals back into a nil map.
+	// Callers add keys to the copy, so always hand back a usable map.
+	if objCopy == nil {
+		objCopy = make(map[string]interface{})
+	}
+
 	return objCopy, nil
 }
 

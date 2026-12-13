@@ -57,6 +57,48 @@ func Test_copyObject(t *testing.T) {
 	}
 }
 
+func Test_copyObject_Nil(t *testing.T) {
+	objCopy, err := copyObject(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if objCopy == nil {
+		t.Fatal("copyObject(nil) returned a nil map")
+	}
+
+	// the copy must be writable
+	objCopy["key"] = "value"
+}
+
+func Test_NewRegoPolicyInterpreter_NilOrEmptyData(t *testing.T) {
+	for name, data := range map[string]map[string]interface{}{
+		"nil":   nil,
+		"empty": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rego, err := NewRegoPolicyInterpreter("package policy\n\nallow := {\"allowed\": true}\n", data)
+			if err != nil {
+				t.Fatalf("unable to create an interpreter: %v", err)
+			}
+
+			result, err := rego.Query("data.policy.allow", map[string]interface{}{})
+			if err != nil {
+				t.Fatalf("query failed: %v", err)
+			}
+
+			allowed, err := result.Bool("allowed")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if !allowed {
+				t.Fatal("expected the policy to allow")
+			}
+		})
+	}
+}
+
 func Test_copyValue(t *testing.T) {
 	f := func(orig testValue) bool {
 		valueCopy, err := copyValue(orig.value)
