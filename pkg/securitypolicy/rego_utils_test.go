@@ -64,6 +64,8 @@ const (
 	maxGeneratedMountOptionLength              = 32
 	maxGeneratedExecProcesses                  = 4
 	maxGeneratedWorkingDirLength               = 128
+	maxGeneratedMappedDirectories              = 8
+	maxGeneratedMappedDirectoryPathLength      = 64
 	maxSignalNumber                            = 64
 	maxGeneratedNameLength                     = 8
 	maxGeneratedGroupNames                     = 4
@@ -122,9 +124,164 @@ func Test_RegoTemplates(t *testing.T) {
 	}
 }
 
+func testRegoConstrainedEnvRules(t *testing.T, osType string) {
+	t.Helper()
+	ctx := context.Background()
+	query, err := rego.New(
+		rego.Query("data.framework.env_rule_ok(input.rule, input.env)"),
+		rego.Module("framework.rego", FrameworkCode),
+		rego.Module("metadata.rego", fmt.Sprintf("package metadata\noperatingsystem := {\"ostype\": %q}", osType)),
+	).PrepareForEval(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type testCase struct {
+		name     string
+		strategy EnvVarRule
+		pattern  string
+		value    string
+		allowed  bool
+	}
+	cases := []testCase{
+		{"constrained/plain", EnvVarRuleRegexConstrained, `letters-[0-9]+`, "letters-123", true},
+		{"constrained/regex_mismatch", EnvVarRuleRegexConstrained, `letters-[0-9]+`, "letters-abc", false},
+		{"constrained/anchored", EnvVarRuleRegexConstrained, `letters-[0-9]+`, "prefix-letters-123", false},
+		{"constrained/explicit_anchors", EnvVarRuleRegexConstrained, `^letters-[0-9]+$`, "letters-123", true},
+		{"constrained/empty", EnvVarRuleRegexConstrained, `.*`, "", true},
+		{"constrained/equals_in_value", EnvVarRuleRegexConstrained, `.*`, "key=value", true},
+		{"constrained/unicode_letters", EnvVarRuleRegexConstrained, `.*`, "\u65e5\u672c\u8a9e", true},
+		{"constrained/dotdot", EnvVarRuleRegexConstrained, `.*`, "..", true},
+		{"path/empty", EnvVarRuleRegexPath, `.*`, "", true},
+		{"path/single_component", EnvVarRuleRegexPath, `.*`, "file.txt", true},
+		{"path/dot", EnvVarRuleRegexPath, `.*`, ".", true},
+		{"path/dotdot", EnvVarRuleRegexPath, `.*`, "..", false},
+		{"path/three_dots", EnvVarRuleRegexPath, `.*`, "...", true},
+		{"path/dots_in_name", EnvVarRuleRegexPath, `.*`, "file..txt", true},
+		{"path/regex_mismatch", EnvVarRuleRegexPath, `file[0-9]+`, "file.txt", false},
+	}
+
+	characters := []rune("\"'$;:*`&\\/<>| \u00a0\u1680\u2000\u2007\u2028\u2029\u202f\u205f\u3000")
+	for character := rune(0); character < 32; character++ {
+		characters = append(characters, character)
+	}
+	for character := rune(127); character <= 159; character++ {
+		characters = append(characters, character)
+	}
+	for _, character := range characters {
+		value := "left" + string(character) + "right"
+		pathAllowed := osType == "linux" && character == '/' ||
+			osType == "windows" && (character == '\\' || character == ':')
+		for _, strategy := range []EnvVarRule{EnvVarRuleRegexConstrained, EnvVarRuleRegexPath, EnvVarRuleRegex, EnvVarRuleString} {
+			pattern := `(?s).*`
+			if strategy == EnvVarRuleString {
+				pattern = value
+			}
+			cases = append(cases, testCase{
+				name:     fmt.Sprintf("%s/character_U+%04X", strategy, character),
+				strategy: strategy,
+				pattern:  pattern,
+				value:    value,
+				allowed:  strategy == EnvVarRuleRegex || strategy == EnvVarRuleString || strategy == EnvVarRuleRegexPath && pathAllowed,
+			})
+		}
+	}
+
+	pathCases := []struct {
+		name    string
+		pattern string
+		value   string
+		linux   bool
+		windows bool
+	}{
+		{"linux_relative", `.*`, "some-dir/file.txt", true, false},
+		{"linux_absolute", `.*`, "/some-dir/file.txt", true, false},
+		{"linux_root", `.*`, "/", true, false},
+		{"linux_repeated_separator", `.*`, "some-dir//file.txt", true, false},
+		{"linux_dot_component", `.*`, "some-dir/./file.txt", true, false},
+		{"linux_leading_parent", `.*`, "../file.txt", false, false},
+		{"linux_middle_parent", `.*`, "some-dir/../file.txt", false, false},
+		{"linux_trailing_parent", `.*`, "some-dir/..", false, false},
+		{"linux_nested_dots", `.*`, "some-dir/file..txt", true, false},
+		{"linux_prefix", `^some-dir/.+$`, "some-dir/file.txt", true, false},
+		{"linux_wrong_prefix", `^some-dir/.+$`, "other-dir/file.txt", false, false},
+		{"linux_relative_only", `^[^/].+$`, "/some-dir/file.txt", false, false},
+		{"windows_relative", `.*`, `some-dir\file.txt`, false, true},
+		{"windows_absolute", `.*`, `C:\some-dir\file.txt`, false, true},
+		{"windows_drive_relative", `.*`, `C:some-dir\file.txt`, false, true},
+		{"windows_drive_relative_parent_only", `.*`, `C:..`, false, false},
+		{"windows_drive_relative_parent_file", `.*`, `C:..\secret.txt`, false, false},
+		{"windows_drive_relative_parent_lowercase", `.*`, `c:..\secret.txt`, false, false},
+		{"windows_root", `.*`, `C:\`, false, true},
+		{"windows_root_relative", `.*`, `\some-dir\file.txt`, false, true},
+		{"windows_unc", `.*`, `\\server\share\file.txt`, false, true},
+		{"windows_dot_component", `.*`, `some-dir\.\file.txt`, false, true},
+		{"windows_leading_parent", `.*`, `..\file.txt`, false, false},
+		{"windows_middle_parent", `.*`, `some-dir\..\file.txt`, false, false},
+		{"windows_trailing_parent", `.*`, `some-dir\..`, false, false},
+		{"windows_nested_dots", `.*`, `some-dir\file..txt`, false, true},
+		{"windows_stream", `.*`, `some-dir\file.txt:stream`, false, true},
+		{"windows_prefix", `^some-dir\\.+$`, `some-dir\file.txt`, false, true},
+		{"windows_wrong_prefix", `^some-dir\\.+$`, `other-dir\file.txt`, false, false},
+		{"mixed_separators", `.*`, `some-dir/..\file.txt`, false, false},
+	}
+	for _, tc := range pathCases {
+		allowed := tc.linux
+		if osType == "windows" {
+			allowed = tc.windows
+		}
+		cases = append(cases, testCase{"path/" + tc.name, EnvVarRuleRegexPath, tc.pattern, tc.value, allowed})
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, separateNameValue := range []bool{false, true} {
+				format := "whole_env"
+				pattern := "VALUE=" + tc.pattern
+				if tc.strategy != EnvVarRuleString && strings.HasPrefix(tc.pattern, "^") {
+					pattern = "^VALUE=" + strings.TrimPrefix(tc.pattern, "^")
+				}
+				rule := map[string]interface{}{
+					"pattern":  pattern,
+					"strategy": string(tc.strategy),
+				}
+				if separateNameValue {
+					format = "name_value"
+					rule = map[string]interface{}{
+						"name":           "VALUE",
+						"name_strategy":  "string",
+						"value":          tc.pattern,
+						"value_strategy": string(tc.strategy),
+					}
+				}
+				t.Run(format, func(t *testing.T) {
+					result, err := query.Eval(ctx, rego.EvalInput(map[string]interface{}{
+						"rule": rule,
+						"env":  "VALUE=" + tc.value,
+					}))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if allowed := len(result) != 0; allowed != tc.allowed {
+						t.Fatalf("strategy %q, pattern %q, value %q: allowed = %v, want %v", tc.strategy, tc.pattern, tc.value, allowed, tc.allowed)
+					}
+				})
+			}
+		})
+	}
+}
+
 func verifyPolicyRules(apiVersion string, enforcementPoints map[string]interface{}, policyCode string) error {
+	// Some policy rules in the allow all policy, like
+	// load_transparency_trust_list, depends on input data. We create some
+	// fake input here so that these rules don't disappear.
+	input := map[string]interface{}{
+		"ledgers": []string{},
+	}
+
 	query := rego.New(
 		rego.Query("data.policy"),
+		rego.Input(input),
 		rego.Module("policy.rego", policyCode),
 		rego.Module("framework.rego", FrameworkCode),
 	)
@@ -717,6 +874,27 @@ func setupWindowsExternalProcessTest(gc *generatedWindowsConstraints) (tc *regoE
 }
 
 type regoExternalPolicyTestConfig struct {
+	policy *regoEnforcer
+}
+
+func setupWindowsMappedDirectoriesTest(gc *generatedWindowsConstraints) (tc *regoMappedDirectoriesTestConfig, err error) {
+	gc.mappedDirectories = generateMappedDirectories(testRand)
+	securityPolicy := gc.toPolicy()
+
+	policy, err := newRegoPolicy(securityPolicy.marshalWindowsRego(),
+		[]oci.Mount{},
+		[]oci.Mount{},
+		testOSType)
+	if err != nil {
+		return nil, err
+	}
+
+	return &regoMappedDirectoriesTestConfig{
+		policy: policy,
+	}, nil
+}
+
+type regoMappedDirectoriesTestConfig struct {
 	policy *regoEnforcer
 }
 
@@ -1875,6 +2053,7 @@ func (c *securityPolicyWindowsContainer) toWindowsContainer() *WindowsContainer 
 		Layers:        Layers(stringArrayToStringMap(c.Layers)),
 		MountedCim:    c.MountedCim,
 		WorkingDir:    c.WorkingDir,
+		Mounts:        mountArrayToMounts(c.Mounts),
 		ExecProcesses: execProcesses,
 		Signals:       c.Signals,
 		User:          c.User,
@@ -2014,6 +2193,10 @@ func selectWindowsExternalProcessFromConstraints(constraints *generatedWindowsCo
 	return constraints.externalProcesses[r.Intn(numberOfProcessesInConstraints)]
 }
 
+func selectMappedDirectoryFromConstraints(constraints *generatedWindowsConstraints, r *rand.Rand) WindowsMappedDirectoryRule {
+	return constraints.mappedDirectories[r.Intn(len(constraints.mappedDirectories))]
+}
+
 func (constraints *generatedConstraints) toPolicy() *securityPolicyInternal {
 	return &securityPolicyInternal{
 		Containers:                       constraints.containers,
@@ -2026,6 +2209,7 @@ func (constraints *generatedConstraints) toPolicy() *securityPolicyInternal {
 		AllowEnvironmentVariableDropping: constraints.allowEnvironmentVariableDropping,
 		AllowUnencryptedScratch:          constraints.allowUnencryptedScratch,
 		AllowCapabilityDropping:          constraints.allowCapabilityDropping,
+		AllowRegistryChangesDropping:     constraints.allowRegistryChangesDropping,
 		AllowLogProviderDropping:         constraints.allowLogProviderDropping,
 	}
 }
@@ -2168,6 +2352,10 @@ func setupRegoCreateContainerTestWindows(gc *generatedWindowsConstraints, testCo
 	}, nil
 }
 
+// testCIMVolumeGUID is a placeholder volume GUID for tests that mount a CIM but
+// don't exercise unmount; the unmount tests use their own GUIDs.
+const testCIMVolumeGUID = "test-cim-volume-guid"
+
 //nolint:unused
 func mountImageForWindowsContainer(policy *regoEnforcer, container *securityPolicyWindowsContainer) (string, error) {
 	ctx := context.Background()
@@ -2183,7 +2371,7 @@ func mountImageForWindowsContainer(policy *regoEnforcer, container *securityPoli
 
 	// Mount the CIMFS for the Windows container
 	// layerHashes are the individual layer hashes, mountedCim is the merged CIM from the policy
-	err := policy.EnforceVerifiedCIMsPolicy(ctx, containerID, layerHashes, container.MountedCim)
+	err := policy.EnforceVerifiedCIMsPolicy(ctx, containerID, layerHashes, container.MountedCim, testCIMVolumeGUID)
 	if err != nil {
 		return "", fmt.Errorf("error mounting CIMFS: %w", err)
 	}
@@ -2289,6 +2477,7 @@ func generateConstraints(r *rand.Rand, maxContainers int32) *generatedConstraint
 		namespace:                        generateFragmentNamespace(testRand),
 		svn:                              generateSVN(testRand),
 		allowCapabilityDropping:          false,
+		allowRegistryChangesDropping:     false,
 		allowLogProviderDropping:         false,
 		ctx:                              context.Background(),
 	}
@@ -2402,6 +2591,28 @@ func generateRootHash(r *rand.Rand) string {
 
 func generateWorkingDir(r *rand.Rand) string {
 	return randVariableString(r, maxGeneratedWorkingDirLength)
+}
+
+func generateMappedDirectory(r *rand.Rand) WindowsMappedDirectoryRule {
+	return WindowsMappedDirectoryRule{
+		ContainerPath: `C:\` + randVariableString(r, maxGeneratedMappedDirectoryPathLength),
+		ReadOnly:      randBool(r),
+	}
+}
+
+func generateMappedDirectories(r *rand.Rand) []WindowsMappedDirectoryRule {
+	numRules := atLeastOneAtMost(r, maxGeneratedMappedDirectories)
+	rules := make([]WindowsMappedDirectoryRule, 0, numRules)
+	seen := make(map[string]struct{}, numRules)
+	for int32(len(rules)) < numRules {
+		rule := generateMappedDirectory(r)
+		if _, dup := seen[rule.ContainerPath]; dup {
+			continue
+		}
+		seen[rule.ContainerPath] = struct{}{}
+		rules = append(rules, rule)
+	}
+	return rules
 }
 
 func generateWindowsUser(r *rand.Rand) string {
@@ -2955,6 +3166,7 @@ type generatedConstraints struct {
 	namespace                        string
 	svn                              string
 	allowCapabilityDropping          bool
+	allowRegistryChangesDropping     bool
 	allowLogProviderDropping         bool
 	ctx                              context.Context
 }
@@ -2963,6 +3175,7 @@ type generatedWindowsConstraints struct {
 	containers                       []*securityPolicyWindowsContainer
 	externalProcesses                []*externalProcess
 	fragments                        []*fragment
+	mappedDirectories                []WindowsMappedDirectoryRule
 	allowGetProperties               bool
 	allowDumpStacks                  bool
 	allowRuntimeLogging              bool
@@ -2972,6 +3185,7 @@ type generatedWindowsConstraints struct {
 	namespace                        string
 	svn                              string
 	allowCapabilityDropping          bool
+	allowRegistryChangesDropping     bool
 	allowLogProviderDropping         bool
 	ctx                              context.Context
 }
@@ -2981,6 +3195,7 @@ func (constraints *generatedWindowsConstraints) toPolicy() *securityPolicyWindow
 		Containers:                       constraints.containers,
 		ExternalProcesses:                constraints.externalProcesses,
 		Fragments:                        constraints.fragments,
+		MappedDirectories:                constraints.mappedDirectories,
 		AllowPropertiesAccess:            constraints.allowGetProperties,
 		AllowDumpStacks:                  constraints.allowDumpStacks,
 		AllowRuntimeLogging:              constraints.allowRuntimeLogging,
@@ -2988,6 +3203,7 @@ func (constraints *generatedWindowsConstraints) toPolicy() *securityPolicyWindow
 		AllowEnvironmentVariableDropping: constraints.allowEnvironmentVariableDropping,
 		AllowUnencryptedScratch:          constraints.allowUnencryptedScratch,
 		AllowCapabilityDropping:          constraints.allowCapabilityDropping,
+		AllowRegistryChangesDropping:     constraints.allowRegistryChangesDropping,
 		AllowLogProviderDropping:         constraints.allowLogProviderDropping,
 	}
 }
@@ -3034,6 +3250,7 @@ func generateWindowsConstraints(r *rand.Rand, maxContainers int32) *generatedWin
 		allowEnvironmentVariableDropping: false,
 		allowUnencryptedScratch:          false,
 		allowCapabilityDropping:          false,
+		allowRegistryChangesDropping:     false,
 		allowLogProviderDropping:         false,
 		namespace:                        generateFragmentNamespace(r),
 		svn:                              generateSVN(r),

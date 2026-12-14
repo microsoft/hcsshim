@@ -12,6 +12,33 @@ writing policies easier, but there is no requirement for this framework
 to be used. Valid policies only need to define the enforcement points which
 are enumerated in the [API](./api.rego) namespace.
 
+## Environment Variable Strategies
+
+Environment rules support these strategies:
+
+- `string`: exact matching, without additional character restrictions.
+- `re2`: regular-expression matching, without additional character restrictions.
+- `re2_constrained`: the same regular-expression matching as `re2`, additionally
+  rejecting `"`, `'`, `$`, `;`, `:`, `*`, backtick, `&`, `\`, `/`, `<`, `>`, `|`,
+  Unicode whitespace/separators, and control characters.
+- `re2_path`: the same restrictions as `re2_constrained`, except that `/` is
+  allowed on Linux, and `\` and `:` are allowed on Windows. Splitting the path
+  on the OS-specific separator, after removing any Windows drive prefix, must
+  not produce a component equal to `..`.
+  Components such as `...` and `file..txt` are allowed.
+
+The regex in a whole-environment rule (`pattern` and `strategy`) still matches
+the entire `NAME=value` string. For `re2_path`, path components are checked in
+the value after the first `=`. Separate name/value rules support the strategies
+in both `name_strategy` and `value_strategy`.
+
+Paths may be relative or absolute; use the regex to restrict their prefix or
+form. For example, a Linux value pattern `^some-path/.+$` requires that prefix.
+These checks do not resolve symlinks, validate all platform-specific path
+syntax, or prohibit Windows alternate data streams. They are character and
+traversal restrictions, not a guarantee of shell safety: scripts must still
+quote values correctly and avoid unsafe evaluation.
+
 ## Adding a New Enforcement Point
 
 When adding a new enforcement point, care must be taken to ensure that it is
