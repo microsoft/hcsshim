@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Microsoft/hcsshim/hcn"
 	"github.com/Microsoft/hcsshim/internal/copyfile"
 	"github.com/Microsoft/hcsshim/internal/layers"
 	"github.com/Microsoft/hcsshim/internal/log"
@@ -27,26 +26,6 @@ import (
 	"github.com/pkg/errors"
 	"golang.org/x/sync/errgroup"
 )
-
-func wcowSandboxTaskReason(isWCOW, hasParent bool, specAnnotations map[string]string, checkReadyOnCreate func() error) (string, error) {
-	if !isWCOW {
-		return "", nil
-	}
-	if hasParent {
-		return "hypervisor-isolation", nil
-	}
-	value, present := specAnnotations[annotations.WCOWReadyOnCreate]
-	if !present || value == "false" {
-		return "", nil
-	}
-	if value != "true" {
-		return "", errors.Errorf("invalid %s annotation %q: expected true or false", annotations.WCOWReadyOnCreate, value)
-	}
-	if err := checkReadyOnCreate(); err != nil {
-		return "", errors.Wrap(err, "ReadyOnCreate annotation requires HNS 15.2 or newer")
-	}
-	return "ready-on-create", nil
-}
 
 // initializeWCOWBootFiles handles the initialization of boot files for WCOW VMs
 func initializeWCOWBootFiles(ctx context.Context, wopts *uvm.OptionsWCOW, rootfs []*types.Mount, s *specs.Spec) error {
@@ -269,26 +248,25 @@ func createPod(ctx context.Context, events publisher, req *task.CreateTaskReques
 		}
 	}
 
-	sandboxTaskReason, err := wcowSandboxTaskReason(isWCOW, parent != nil, s.Annotations, hcn.ReadyOnCreateSupported)
-	if err != nil {
-		return nil, err
-	}
-	log.G(ctx).WithField("tid", req.ID).
-		WithField("sandboxTaskReason", sandboxTaskReason).
-		WithField("readyOnCreateAnnotation", s.Annotations[annotations.WCOWReadyOnCreate]).
-		Debug("selected WCOW pod sandbox task mode")
+	// TODO: JTERRY75 - There is a bug in the compartment activation for Windows
+	// Process isolated that requires us to create the real pause container to
+	// hold the network compartment open. This is not required for Windows
+	// Hypervisor isolated. When we have a build that supports this for Windows
+	// Process isolated make sure to move back to this model.
 
+	// For WCOW we fake out the init task since we dont need it. We only
+	// need to provision the guest network namespace if this is hypervisor
+	// isolated. Process isolated WCOW gets the namespace endpoints
+	// automatically.
 	nsid := ""
-	if sandboxTaskReason != "" {
-		if parent != nil {
-			if s.Windows != nil && s.Windows.Network != nil {
-				nsid = s.Windows.Network.NetworkNamespace
-			}
+	if isWCOW && parent != nil {
+		if s.Windows != nil && s.Windows.Network != nil {
+			nsid = s.Windows.Network.NetworkNamespace
+		}
 
-			if nsid != "" {
-				if err := parent.ConfigureNetworking(ctx, nsid); err != nil {
-					return nil, errors.Wrapf(err, "failed to setup networking for pod %q", req.ID)
-				}
+		if nsid != "" {
+			if err := parent.ConfigureNetworking(ctx, nsid); err != nil {
+				return nil, errors.Wrapf(err, "failed to setup networking for pod %q", req.ID)
 			}
 		}
 		p.sandboxTask = newWcowPodSandboxTask(ctx, events, req.ID, req.Bundle, parent, nsid)
@@ -329,7 +307,7 @@ func createPod(ctx context.Context, events publisher, req *task.CreateTaskReques
 				s.Process.CommandLine = "cmd /c ping -t 127.0.0.1 > nul"
 			}
 		}
-		// LCOW and process-isolated WCOW without ReadyOnCreate require a real
+		// LCOW (and WCOW Process Isolated for the time being) requires a real
 		// task for the sandbox.
 		lt, err := newHcsTask(ctx, events, parent, true, req, s)
 		if err != nil {
