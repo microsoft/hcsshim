@@ -1,5 +1,5 @@
 # Test image for ArgsEscaped behavior.
 # cplatpublic.azurecr.io/argsescaped:latest
-FROM mcr.microsoft.com/windows/nanoserver:1809@sha256:bd1169e268303d3b16720ed87142f4dc1ca10ce226557c8de8283a342dc5a06d
+FROM mcr.microsoft.com/windows/nanoserver:1809@sha256:532df2103034c6a66b9356ea3586b7f4147f7020ac4668a0d7cf1ddd0915556e
 ENTRYPOINT cmd.exe /c
 CMD ping -t 127.0.0.1
