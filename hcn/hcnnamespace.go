@@ -63,6 +63,9 @@ type HostComputeNamespace struct {
 	Type          NamespaceType       `json:",omitempty"` // Host, HostDefault, Guest, GuestDefault
 	Resources     []NamespaceResource `json:",omitempty"`
 	SchemaVersion SchemaVersion       `json:",omitempty"`
+	// ReadyOnCreate creates and retains the compartment for the namespace's lifetime.
+	// HNS may omit this setting from namespace query responses.
+	ReadyOnCreate bool `json:",omitempty"`
 }
 
 // ModifyNamespaceSettingRequest is the structure used to send request to modify a namespace.

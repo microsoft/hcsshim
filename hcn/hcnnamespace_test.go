@@ -46,6 +46,30 @@ func TestCreateDeleteNamespace(t *testing.T) {
 	}
 }
 
+func TestCreateDeleteNamespaceReadyOnCreate(t *testing.T) {
+	supported, err := GetCachedSupportedFeatures()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !supported.ReadyOnCreate {
+		t.Skip("ReadyOnCreate requires HNS 15.2 or newer")
+	}
+	namespace := NewNamespace(NamespaceTypeHost)
+	namespace.ReadyOnCreate = true
+	created, err := namespace.Create()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := created.Delete(); err != nil {
+			t.Errorf("delete ReadyOnCreate namespace: %v", err)
+		}
+	})
+	if created.NamespaceId == 0 {
+		t.Fatal("ReadyOnCreate namespace did not report a compartment ID before container attach")
+	}
+}
+
 func TestCreateDeleteNamespaceGuest(t *testing.T) {
 	namespace := &HostComputeNamespace{
 		Type: NamespaceTypeGuestDefault,
