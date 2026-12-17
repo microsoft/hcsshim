@@ -348,6 +348,18 @@ func AccelnetSupported() error {
 	return platformDoesNotSupportError("Accelnet")
 }
 
+// ReadyOnCreateSupported reports an error if HNS cannot create a compartment with its namespace.
+func ReadyOnCreateSupported() error {
+	features, err := GetCachedSupportedFeatures()
+	if err != nil {
+		return err
+	}
+	if !features.ReadyOnCreate {
+		return platformDoesNotSupportError("ReadyOnCreate")
+	}
+	return nil
+}
+
 // RequestType are the different operations performed to settings.
 // Used to update the settings of Endpoint/Namespace objects.
 type RequestType string

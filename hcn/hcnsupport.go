@@ -38,6 +38,7 @@ type SupportedFeatures struct {
 	NetworkACL               bool        `json:"NetworkACL"`
 	NestedIpSet              bool        `json:"NestedIpSet"`
 	DisableHostPort          bool        `json:"DisableHostPort"`
+	ReadyOnCreate            bool        `json:"ReadyOnCreate"`
 	ModifyLoadbalancer       bool        `json:"ModifyLoadbalancer"`
 	Accelnet                 bool        `json:"Accelnet"`
 }
@@ -118,6 +119,7 @@ func getSupportedFeatures() (SupportedFeatures, error) {
 	features.NetworkACL = isFeatureSupported(globals.Version, NetworkACLPolicyVersion)
 	features.NestedIpSet = isFeatureSupported(globals.Version, NestedIpSetVersion)
 	features.DisableHostPort = isFeatureSupported(globals.Version, DisableHostPortVersion)
+	features.ReadyOnCreate = isFeatureSupported(globals.Version, ReadyOnCreateVersion)
 	features.ModifyLoadbalancer = isFeatureSupported(globals.Version, ModifyLoadbalancerVersion)
 	features.Accelnet = isFeatureSupported(globals.Version, AccelnetVersion)
 
