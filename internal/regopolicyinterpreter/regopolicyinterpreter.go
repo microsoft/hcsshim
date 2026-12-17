@@ -113,6 +113,10 @@ type SavedMetadata struct {
 
 // deep copy for an object
 func copyObject(data map[string]interface{}) (map[string]interface{}, error) {
+	if data == nil {
+		return nil, errors.New("cannot copy nil data")
+	}
+
 	objJSON, err := json.Marshal(data)
 	if err != nil {
 		return nil, err
@@ -122,12 +126,6 @@ func copyObject(data map[string]interface{}) (map[string]interface{}, error) {
 	err = json.Unmarshal(objJSON, &objCopy)
 	if err != nil {
 		return nil, err
-	}
-
-	// A nil map marshals to JSON null, which unmarshals back into a nil map.
-	// Callers add keys to the copy, so always hand back a usable map.
-	if objCopy == nil {
-		objCopy = make(map[string]interface{})
 	}
 
 	return objCopy, nil
