@@ -3,8 +3,10 @@
 package vmutils
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -333,6 +335,211 @@ func TestParseGCSLogrus(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParseGCSLogrus_DiscardsOversizedRecord(t *testing.T) {
+	hook := captureGCSLogs(t)
+
+	oversized := `{"level":"info","msg":"oversized","a":[` +
+		strings.Repeat("1,", maxGCSLogRecordSize) +
+		`0]}`
+	input := `{"level":"info","msg":"before"}` +
+		oversized +
+		`{"level":"info","msg":"after"}` +
+		"\n"
+
+	ParseGCSLogrus("test-vm")(strings.NewReader(input))
+
+	if len(hook.Entries) != 3 {
+		t.Fatalf("captured %d entries, want 3: %+v", len(hook.Entries), hook.Entries)
+	}
+	if hook.Entries[0].Message != "before" {
+		t.Fatalf("first message = %q, want before", hook.Entries[0].Message)
+	}
+	oversizedEntry := hook.Entries[1]
+	if oversizedEntry.Message != "gcs log record too large; discarded" {
+		t.Fatalf("discard warning = %q", oversizedEntry.Message)
+	}
+	if oversizedEntry.Data["uvm-id"] != "test-vm" {
+		t.Fatalf("discard warning uvm-id = %v", oversizedEntry.Data["uvm-id"])
+	}
+	if oversizedEntry.Data["limit"] != maxGCSLogRecordSize {
+		t.Fatalf("discard warning limit = %v, want %d", oversizedEntry.Data["limit"], maxGCSLogRecordSize)
+	}
+	discarded, ok := oversizedEntry.Data["discarded"].(int64)
+	if !ok || discarded < maxGCSLogRecordSize/2 {
+		t.Fatalf("discard warning discarded = %v, want at least %d bytes", oversizedEntry.Data["discarded"], maxGCSLogRecordSize/2)
+	}
+	if hook.Entries[2].Message != "after" {
+		t.Fatalf("last message = %q, want after", hook.Entries[2].Message)
+	}
+}
+
+func TestParseGCSLogrus_DiscardsOversizedWhitespace(t *testing.T) {
+	hook := captureGCSLogs(t)
+	input := strings.Repeat(" ", maxGCSLogRecordSize+1) +
+		`{"level":"info","msg":"after whitespace"}`
+
+	ParseGCSLogrus("test-vm")(strings.NewReader(input))
+
+	if len(hook.Entries) != 2 {
+		t.Fatalf("captured %d entries, want 2: %+v", len(hook.Entries), hook.Entries)
+	}
+	if hook.Entries[0].Message != "gcs log record too large; discarded" {
+		t.Fatalf("discard warning = %q", hook.Entries[0].Message)
+	}
+	if hook.Entries[1].Message != "after whitespace" {
+		t.Fatalf("last message = %q, want after whitespace", hook.Entries[1].Message)
+	}
+}
+
+func TestParseGCSLogrus_AllowsRecordAtLimit(t *testing.T) {
+	hook := captureGCSLogs(t)
+	prefix := `{"level":"info","msg":"`
+	suffix := `"}`
+	message := strings.Repeat("a", maxGCSLogRecordSize-len(prefix)-len(suffix))
+	record := prefix + message + suffix
+	if len(record) != maxGCSLogRecordSize {
+		t.Fatalf("record size = %d, want %d", len(record), maxGCSLogRecordSize)
+	}
+
+	ParseGCSLogrus("test-vm")(strings.NewReader(record))
+
+	if len(hook.Entries) != 1 {
+		t.Fatalf("captured %d entries, want 1", len(hook.Entries))
+	}
+	if hook.Entries[0].Message != message {
+		t.Fatal("record at the size limit was not forwarded intact")
+	}
+}
+
+func TestParseGCSLogrus_ClosesUnrecoverableOversizedRecord(t *testing.T) {
+	hook := captureGCSLogs(t)
+	input := `{"level":"info","msg":"unterminated` +
+		strings.Repeat("a", maxGCSLogRecordSize+maxGCSLogDiscardSize+1)
+
+	ParseGCSLogrus("test-vm")(strings.NewReader(input))
+
+	if len(hook.Entries) != 1 {
+		t.Fatalf("captured %d entries, want 1: %+v", len(hook.Entries), hook.Entries)
+	}
+	entry := hook.Entries[0]
+	if entry.Message != "gcs terminated" {
+		t.Fatalf("message = %q, want gcs terminated", entry.Message)
+	}
+	errorText, ok := entry.Data[logrus.ErrorKey].(string)
+	if !ok || !strings.Contains(errorText, "exceeded discard limit") {
+		t.Fatalf("error = %v", entry.Data[logrus.ErrorKey])
+	}
+}
+
+func TestReadGCSLogObject_DeadlineBeforeReadAtLimit(t *testing.T) {
+	reader := &deadlineTrackingReader{
+		Reader: bytes.NewReader(bytes.Repeat([]byte("a"), maxGCSLogRecordSize-1)),
+	}
+	buffered := bufio.NewReader(reader)
+
+	_, err := readGCSLogObject(buffered, reader, gcsLogJSONState{depth: 1}, '{')
+	var oversized *gcsLogRecordTooLargeError
+	if !errors.As(err, &oversized) {
+		t.Fatalf("error = %v, want oversized record error", err)
+	}
+	if reader.deadlineSets != 1 {
+		t.Fatalf("read deadline sets = %d, want 1", reader.deadlineSets)
+	}
+}
+
+func TestParseGCSLogrus_BoundsMalformedRecordDiagnostic(t *testing.T) {
+	hook := captureGCSLogs(t)
+	input := `{"not-json":` + strings.Repeat("x", maxGCSLogTerminationOutput*2) + `}`
+
+	ParseGCSLogrus("test-vm")(strings.NewReader(input))
+
+	if len(hook.Entries) != 1 {
+		t.Fatalf("captured %d entries, want 1: %+v", len(hook.Entries), hook.Entries)
+	}
+	entry := hook.Entries[0]
+	if entry.Message != "gcs log read" {
+		t.Fatalf("message = %q, want gcs log read", entry.Message)
+	}
+	diagnostic, ok := entry.Data["stderr"].(string)
+	if !ok {
+		t.Fatalf("stderr = %T, want string", entry.Data["stderr"])
+	}
+	if len(diagnostic) > maxGCSLogTerminationOutput {
+		t.Fatalf("diagnostic length = %d, limit %d", len(diagnostic), maxGCSLogTerminationOutput)
+	}
+	if entry.Data["truncated"] != true {
+		t.Fatalf("truncated = %v, want true", entry.Data["truncated"])
+	}
+}
+
+func TestParseGCSLogrus_BoundsRenderedError(t *testing.T) {
+	hook := captureGCSLogs(t)
+	input := `{"level":"` + strings.Repeat("x", maxGCSLogTerminationOutput*3) + `","msg":"test"}`
+
+	ParseGCSLogrus("test-vm")(strings.NewReader(input))
+
+	if len(hook.Entries) != 1 {
+		t.Fatalf("captured %d entries, want 1: %+v", len(hook.Entries), hook.Entries)
+	}
+	entry := hook.Entries[0]
+	errorText, ok := entry.Data[logrus.ErrorKey].(string)
+	if !ok {
+		t.Fatalf("error = %T, want string", entry.Data[logrus.ErrorKey])
+	}
+	if len(errorText) > maxGCSLogTerminationOutput {
+		t.Fatalf("error length = %d, limit %d", len(errorText), maxGCSLogTerminationOutput)
+	}
+	if entry.Data["truncated"] != true {
+		t.Fatalf("truncated = %v, want true", entry.Data["truncated"])
+	}
+}
+
+func TestParseGCSLogrus_BoundsTerminationDiagnostic(t *testing.T) {
+	hook := captureGCSLogs(t)
+	input := strings.Repeat("panic", maxGCSLogTerminationOutput)
+
+	ParseGCSLogrus("test-vm")(strings.NewReader(input))
+
+	if len(hook.Entries) != 1 {
+		t.Fatalf("captured %d entries, want 1: %+v", len(hook.Entries), hook.Entries)
+	}
+	diagnostic, ok := hook.Entries[0].Data["stderr"].(string)
+	if !ok {
+		t.Fatalf("stderr = %T, want string", hook.Entries[0].Data["stderr"])
+	}
+	if len(diagnostic) > maxGCSLogTerminationOutput {
+		t.Fatalf("diagnostic length = %d, limit %d", len(diagnostic), maxGCSLogTerminationOutput)
+	}
+	if hook.Entries[0].Data["truncated"] != true {
+		t.Fatalf("truncated = %v, want true", hook.Entries[0].Data["truncated"])
+	}
+}
+
+func captureGCSLogs(t *testing.T) *testLogHook {
+	t.Helper()
+	hook := &testLogHook{}
+	originalOutput := logrus.StandardLogger().Out
+	logrus.SetOutput(io.Discard)
+	logrus.AddHook(hook)
+	t.Cleanup(func() {
+		logrus.SetOutput(originalOutput)
+		logrus.StandardLogger().ReplaceHooks(make(logrus.LevelHooks))
+	})
+	return hook
+}
+
+type deadlineTrackingReader struct {
+	*bytes.Reader
+	deadlineSets int
+}
+
+func (r *deadlineTrackingReader) SetReadDeadline(deadline time.Time) error {
+	if !deadline.IsZero() {
+		r.deadlineSets++
+	}
+	return nil
 }
 
 func TestParseGCSLogrus_InvalidJSON(t *testing.T) {
