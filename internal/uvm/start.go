@@ -124,10 +124,11 @@ func (uvm *UtilityVM) Start(ctx context.Context) (err error) {
 					wg.Add(1)
 					go func() {
 						defer wg.Done()
+						defer conn.Close()
 						e.Info("uvm output handler starting")
 						uvm.outputHandler(conn)
+						e.Info("uvm output handler finished")
 					}()
-					e.Info("uvm output handler finished")
 				}
 				wg.Wait()
 				if _, ok := <-uvm.outputProcessingDone; ok {
@@ -145,6 +146,7 @@ func (uvm *UtilityVM) Start(ctx context.Context) (err error) {
 					return fmt.Errorf("failed to connect to log socket: %w", err)
 				}
 				go func() {
+					defer conn.Close()
 					e.Trace("uvm output handler starting")
 					uvm.outputHandler(conn)
 					close(uvm.outputProcessingDone)
