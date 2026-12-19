@@ -118,7 +118,10 @@ func copyObject(data map[string]interface{}) (map[string]interface{}, error) {
 	}
 
 	objJSON, err := json.Marshal(data)
-	if err != nil {
+	if err != nil || objJSON == nil {
+		if err == nil {
+			err = errors.New("marshalling data returned no JSON")
+		}
 		return nil, err
 	}
 

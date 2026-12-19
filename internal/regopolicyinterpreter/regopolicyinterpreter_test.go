@@ -68,6 +68,17 @@ func Test_copyObject_Nil(t *testing.T) {
 	}
 }
 
+func Test_copyObject_MarshalError(t *testing.T) {
+	objCopy, err := copyObject(map[string]interface{}{"unsupported": make(chan int)})
+	if err == nil {
+		t.Fatal("expected an error when the data cannot be marshalled")
+	}
+
+	if objCopy != nil {
+		t.Fatalf("expected a nil copy, got %v", objCopy)
+	}
+}
+
 func Test_NewRegoPolicyInterpreter_NilData(t *testing.T) {
 	rego, err := NewRegoPolicyInterpreter("package policy\n\nallow := {\"allowed\": true}\n", nil)
 	if err == nil {
