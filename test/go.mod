@@ -25,7 +25,7 @@ require (
 	go.opentelemetry.io/otel/sdk v1.48.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.51.0
-	google.golang.org/grpc v1.85.0
+	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 	k8s.io/cri-api v0.37.0
 	k8s.io/cri-client v0.37.0
