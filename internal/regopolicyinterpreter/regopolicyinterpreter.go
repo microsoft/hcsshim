@@ -113,8 +113,15 @@ type SavedMetadata struct {
 
 // deep copy for an object
 func copyObject(data map[string]interface{}) (map[string]interface{}, error) {
+	if data == nil {
+		return nil, errors.New("cannot copy nil data")
+	}
+
 	objJSON, err := json.Marshal(data)
-	if err != nil {
+	if err != nil || objJSON == nil {
+		if err == nil {
+			err = errors.New("marshalling data returned no JSON")
+		}
 		return nil, err
 	}
 
