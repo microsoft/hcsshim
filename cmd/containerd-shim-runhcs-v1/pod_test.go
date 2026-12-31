@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"reflect"
@@ -89,6 +90,41 @@ func (tsp *testShimPod) DeleteTask(ctx context.Context, tid string) error {
 }
 
 // Pod tests
+
+func TestWcowSandboxTaskReason(t *testing.T) {
+	for _, testCase := range []struct {
+		name        string
+		isWCOW      bool
+		hasParent   bool
+		annotation  map[string]string
+		unsupported bool
+		wantReason  string
+		wantCheck   bool
+		wantError   bool
+	}{
+		{name: "no runtime opt-in", isWCOW: true},
+		{name: "explicit legacy", isWCOW: true, annotation: map[string]string{annotations.WCOWReadyOnCreate: "false"}},
+		{name: "ready", isWCOW: true, annotation: map[string]string{annotations.WCOWReadyOnCreate: "true"}, wantReason: "ready-on-create", wantCheck: true},
+		{name: "unsupported", isWCOW: true, annotation: map[string]string{annotations.WCOWReadyOnCreate: "true"}, unsupported: true, wantCheck: true, wantError: true},
+		{name: "malformed", isWCOW: true, annotation: map[string]string{annotations.WCOWReadyOnCreate: ""}, wantError: true},
+		{name: "Hyper-V unchanged", isWCOW: true, hasParent: true, annotation: map[string]string{annotations.WCOWReadyOnCreate: "false"}, wantReason: "hypervisor-isolation"},
+		{name: "LCOW unchanged", hasParent: true, annotation: map[string]string{annotations.WCOWReadyOnCreate: "true"}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			checked := false
+			reason, err := wcowSandboxTaskReason(testCase.isWCOW, testCase.hasParent, testCase.annotation, func() error {
+				checked = true
+				if testCase.unsupported {
+					return errors.New("unsupported HNS version")
+				}
+				return nil
+			})
+			if reason != testCase.wantReason || checked != testCase.wantCheck || (err != nil) != testCase.wantError {
+				t.Fatalf("reason=%q, capability checked=%t, error=%v; want reason=%q, checked=%t, error=%t", reason, checked, err, testCase.wantReason, testCase.wantCheck, testCase.wantError)
+			}
+		})
+	}
+}
 
 func setupTestPodWithFakes(t *testing.T) (*pod, *testShimTask) {
 	t.Helper()

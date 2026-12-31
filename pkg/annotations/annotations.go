@@ -8,6 +8,11 @@ const (
 	// KubernetesSandboxID is the annotation used by CRI to define the
 	// KubernetesContainerType == "sandbox"` ID.
 	KubernetesSandboxID = "io.kubernetes.cri.sandbox-id"
+
+	// WCOWReadyOnCreate is set by the runtime to true after creating a sandbox
+	// namespace with ReadyOnCreate. False or unset retains the real pause container
+	// for process-isolated Windows Pods.
+	WCOWReadyOnCreate = "io.microsoft.wcow.ready-on-create"
 )
 
 // Container annotations.
