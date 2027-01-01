@@ -1,6 +1,6 @@
 module github.com/Microsoft/hcsshim
 
-go 1.26.8
+go 1.27.4
 
 // protobuf/gRPC/ttrpc generation
 tool (
@@ -21,7 +21,7 @@ tool (
 )
 
 require (
-	github.com/Microsoft/cosesign1go v1.7.0
+	github.com/Microsoft/cosesign1go v1.9.0
 	github.com/Microsoft/didx509go v0.0.3
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/blang/semver/v4 v4.0.0

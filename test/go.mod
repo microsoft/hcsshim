@@ -1,6 +1,6 @@
 module github.com/Microsoft/hcsshim/test
 
-go 1.26.8
+go 1.27.4
 
 require (
 	github.com/Microsoft/go-winio v0.6.4
@@ -33,7 +33,7 @@ require (
 
 require (
 	cyphar.com/go-pathrs v0.2.5 // indirect
-	github.com/Microsoft/cosesign1go v1.7.0 // indirect
+	github.com/Microsoft/cosesign1go v1.9.0 // indirect
 	github.com/Microsoft/didx509go v0.0.3 // indirect
 	github.com/agnivade/levenshtein v1.2.1 // indirect
 	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
