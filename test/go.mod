@@ -1,6 +1,6 @@
 module github.com/Microsoft/hcsshim/test
 
-go 1.26.8
+go 1.27.0
 
 require (
 	github.com/Microsoft/go-winio v0.6.4
@@ -27,8 +27,8 @@ require (
 	golang.org/x/sys v0.51.0
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
-	k8s.io/cri-api v0.37.0
-	k8s.io/cri-client v0.37.0
+	k8s.io/cri-api v0.38.0
+	k8s.io/cri-client v0.38.0
 )
 
 require (

@@ -308,9 +308,9 @@ gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c/go.mod h1:JHkPIbrfpd72SG/EV
 gopkg.in/yaml.v3 v3.0.0-20200313102051-9f266ea9e77c/go.mod h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=
 gotest.tools/v3 v3.5.2 h1:7koQfIKdy+I8UTetycgUqXWSDwpgv193Ka+qRsmBY8Q=
 gotest.tools/v3 v3.5.2/go.mod h1:LtdLGcnqToBH83WByAAi/wiwSFCArdFIUV/xxN4pcjA=
-k8s.io/cri-api v0.37.0 h1:8a3Rpw5NNRivF+q8GO/ECK3BrWT06M4Er8ndzLvTF7k=
-k8s.io/cri-api v0.37.0/go.mod h1:6V8Gb6wznJYVPToj8CLxgbxsFeeGIswNZCE7cy+xT90=
-k8s.io/cri-client v0.37.0 h1:X1TEEx74zCwqDoVnJ4OIXtrQLHY21AOe8vXbBNSOb40=
-k8s.io/cri-client v0.37.0/go.mod h1:x/nROOizpdhU/VGcokYhxtWioDPMhqinRRCHWOoVL2c=
+k8s.io/cri-api v0.38.0 h1:VG1vVII0lvxveJxkm7mulUwor/AuvWbn0NX8M9mo0ug=
+k8s.io/cri-api v0.38.0/go.mod h1:PjNawOnFuSK+AdXJbh0jbafBPXYMT9P2jzUzYxGZyo4=
+k8s.io/cri-client v0.38.0 h1:SbHCmoDWHvVvj4HvOkILseXC/B31RJtCV0fec6Nlbl0=
+k8s.io/cri-client v0.38.0/go.mod h1:vXhuUE8qCaHjCvydB+NKBDi86gz2oGRiv02kuAIueEc=
 sigs.k8s.io/yaml v1.6.0 h1:G8fkbMSAFqgEFgh4b1wmtzDnioxFCUgTZhlbj5P9QYs=
 sigs.k8s.io/yaml v1.6.0/go.mod h1:796bPqUfzR/0jLAl6XjHl3Ck7MiyVv8dbTdyT3/pMf4=
